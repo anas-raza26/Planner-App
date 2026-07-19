@@ -50,7 +50,7 @@ export function GoalRow({ goal, todayKey, onToggle, onRemove, showTypeBadge = fa
           {showTypeBadge && (
             <View style={styles.typeBadge}>
               <Text style={styles.typeBadgeText}>
-                {TYPE_META[goal.goalType].icon} {TYPE_META[goal.goalType].label}
+                {(TYPE_META[goal.goalType] || TYPE_META.daily).icon} {(TYPE_META[goal.goalType] || TYPE_META.daily).label}
               </Text>
             </View>
           )}
