@@ -9,6 +9,7 @@ import WeekScreen from "../screens/WeekScreen";
 import FreeTimeScreen from "../screens/FreeTimeScreen";
 import GoalsScreen from "../screens/GoalsScreen";
 import ReviewScreen from "../screens/ReviewScreen";
+import { ErrorBoundary } from "../components/ErrorBoundary";
 import { COLORS } from "../core/constants";
 
 /* ------------------------------------------------------------------ *
@@ -23,6 +24,10 @@ import { COLORS } from "../core/constants";
  *  Six tabs now (Free Time added) — labels are shrunk slightly via
  *  tabBarLabelStyle so they all fit comfortably on a normal phone
  *  width without wrapping or truncating.
+ *
+ *  Each screen is wrapped in its own ErrorBoundary (via the `children`
+ *  render-prop form instead of `component=`), so a crash on one tab
+ *  can't take down the other five.
  * ------------------------------------------------------------------ */
 
 const Tab = createBottomTabNavigator();
@@ -49,12 +54,48 @@ export function RootNavigator() {
           tabBarIcon: () => <Text style={{ fontSize: 16 }}>{TAB_ICON[route.name]}</Text>,
         })}
       >
-        <Tab.Screen name="Today" component={TodayScreen} />
-        <Tab.Screen name="Schedule" component={ScheduleScreen} />
-        <Tab.Screen name="Week" component={WeekScreen} />
-        <Tab.Screen name="Free" component={FreeTimeScreen} options={{ title: "Free Time" }} />
-        <Tab.Screen name="Goals" component={GoalsScreen} />
-        <Tab.Screen name="Review" component={ReviewScreen} />
+        <Tab.Screen name="Today">
+          {() => (
+            <ErrorBoundary label="Today">
+              <TodayScreen />
+            </ErrorBoundary>
+          )}
+        </Tab.Screen>
+        <Tab.Screen name="Schedule">
+          {() => (
+            <ErrorBoundary label="Schedule">
+              <ScheduleScreen />
+            </ErrorBoundary>
+          )}
+        </Tab.Screen>
+        <Tab.Screen name="Week">
+          {() => (
+            <ErrorBoundary label="Week">
+              <WeekScreen />
+            </ErrorBoundary>
+          )}
+        </Tab.Screen>
+        <Tab.Screen name="Free" options={{ title: "Free Time" }}>
+          {() => (
+            <ErrorBoundary label="Free Time">
+              <FreeTimeScreen />
+            </ErrorBoundary>
+          )}
+        </Tab.Screen>
+        <Tab.Screen name="Goals">
+          {() => (
+            <ErrorBoundary label="Goals">
+              <GoalsScreen />
+            </ErrorBoundary>
+          )}
+        </Tab.Screen>
+        <Tab.Screen name="Review">
+          {() => (
+            <ErrorBoundary label="Review">
+              <ReviewScreen />
+            </ErrorBoundary>
+          )}
+        </Tab.Screen>
       </Tab.Navigator>
     </NavigationContainer>
   );
