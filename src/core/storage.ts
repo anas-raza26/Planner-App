@@ -61,9 +61,37 @@ export async function getKeysWithPrefix(prefix: string): Promise<string[]> {
   }
 }
 
-/** Fetch + parse JSON for every key with a given prefix in one batched call. */
+/** Fetch + parse JSON for every key with a given prefix in one batched call.
+ *  NOTE: this scans EVERY key AsyncStorage has (via getAllKeys()) before
+ *  filtering — fine occasionally, but gets slower as your total stored
+ *  data grows, regardless of how much of it is actually relevant. Prefer
+ *  getManyJSON() below when you already know which keys you want (e.g.
+ *  from an index), since it skips the full-keyspace scan entirely. */
 export async function getAllJSONWithPrefix<T>(prefix: string): Promise<{ key: string; value: T }[]> {
   const keys = await getKeysWithPrefix(prefix);
+  if (keys.length === 0) return [];
+  try {
+    const pairs = await AsyncStorage.multiGet(keys);
+    const results: { key: string; value: T }[] = [];
+    for (const [key, raw] of pairs) {
+      if (!raw) continue;
+      try {
+        results.push({ key, value: JSON.parse(raw) as T });
+      } catch {
+        // skip malformed entries
+      }
+    }
+    return results;
+  } catch (err) {
+    console.warn("Storage multiGet failed", err);
+    return [];
+  }
+}
+
+/** Fetch + parse JSON for a KNOWN list of keys — no getAllKeys() scan.
+ *  Use this whenever you already know which keys you need (typically
+ *  from a small index array), instead of getAllJSONWithPrefix(). */
+export async function getManyJSON<T>(keys: string[]): Promise<{ key: string; value: T }[]> {
   if (keys.length === 0) return [];
   try {
     const pairs = await AsyncStorage.multiGet(keys);

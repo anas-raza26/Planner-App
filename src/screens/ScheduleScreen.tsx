@@ -6,6 +6,7 @@ import { DailyPlan, ScheduleBlock, Weekday, WeeklyScheduleBlock } from "../core/
 import { getTodayKey, formatFriendlyDate, makeId, addHoursToTime, getWeekdayKey } from "../core/dateHelpers";
 import { emptyPlan, loadPlan, saveAndArchive } from "../core/planLogic";
 import { loadWeeklySchedule, saveWeeklySchedule, getBlocksForDay, WEEKDAY_ORDER, WEEKDAY_META } from "../core/weeklySchedule";
+import { requestNotificationPermission, syncBlockReminder, cancelBlockReminder } from "../core/notifications";
 import { COLORS } from "../core/constants";
 import { ScheduleBlockRow } from "../components/ScheduleBlockRow";
 import { WeeklyBlockRow } from "../components/WeeklyBlockRow";
@@ -112,15 +113,18 @@ export default function ScheduleScreen() {
     persistWeekly([...weeklyBlocks, newBlock]);
   };
 
-  const updateWeeklyBlock = (id: string, next: WeeklyScheduleBlock) => {
+  const updateWeeklyBlock = async (id: string, next: WeeklyScheduleBlock) => {
     persistWeekly(weeklyBlocks.map((b) => (b.id === id ? next : b)));
+    const granted = await requestNotificationPermission();
+    if (granted) await syncBlockReminder(next);
   };
 
   const removeWeeklyBlock = (id: string) => {
     persistWeekly(weeklyBlocks.filter((b) => b.id !== id));
+    cancelBlockReminder(id);
   };
 
-  const handleCopyConfirm = (days: Weekday[]) => {
+  const handleCopyConfirm = async (days: Weekday[]) => {
     if (!copyingBlock) return;
     const copies: WeeklyScheduleBlock[] = days.map((day) => ({
       id: makeId("wblock"),
@@ -128,9 +132,19 @@ export default function ScheduleScreen() {
       start: copyingBlock.start,
       end: copyingBlock.end,
       label: copyingBlock.label,
+      reminderMinutesBefore: copyingBlock.reminderMinutesBefore ?? null,
     }));
     persistWeekly([...weeklyBlocks, ...copies]);
     setCopyingBlock(null);
+
+    if (copyingBlock.reminderMinutesBefore) {
+      const granted = await requestNotificationPermission();
+      if (granted) {
+        for (const copy of copies) {
+          await syncBlockReminder(copy);
+        }
+      }
+    }
   };
 
   if (loading) {

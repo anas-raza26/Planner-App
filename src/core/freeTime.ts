@@ -1,5 +1,5 @@
 import { ScheduleBlock, WeeklyScheduleBlock } from "./types";
-import { timeToMinutes, minutesToTime } from "./dateHelpers";
+import { timeToMinutes, minutesToTime, nowTimeString } from "./dateHelpers";
 
 /* ------------------------------------------------------------------ *
  *  Free Time — combines a day's PERMANENT commitments (from the
@@ -74,4 +74,50 @@ export function totalFreeMinutes(gaps: FreeGap[]): number {
     const end = g.end === "24:00" ? 1440 : timeToMinutes(g.end);
     return sum + (end - timeToMinutes(g.start));
   }, 0);
+}
+
+export interface RemainingFreeSummary {
+  totalMinutes: number; // free minutes left today, counting from `nowTime` onward
+  isFreeRightNow: boolean; // true if `nowTime` itself falls inside a free gap
+  nextFreeStart: string | null; // when the next free stretch starts, if not free right now; null if none left today
+}
+
+/** Same idea as the Free Time tab, but answers "how much free time is
+ *  left TODAY, from right now?" instead of the whole day's total —
+ *  what you actually want glanceable on the Today screen. Recomputes
+ *  from the current clock time each time it's called; it doesn't tick
+ *  on its own, so it's as fresh as the last time this screen rendered. */
+export function getRemainingFreeSummary(busy: BusyBlock[], nowTime: string = nowTimeString()): RemainingFreeSummary {
+  const gaps = computeFreeGaps(busy);
+  const nowMin = timeToMinutes(nowTime);
+
+  let totalMinutes = 0;
+  let isFreeRightNow = false;
+  let nextFreeStart: string | null = null;
+
+  gaps.forEach((g) => {
+    const gStart = timeToMinutes(g.start);
+    const gEnd = g.end === "24:00" ? 1440 : timeToMinutes(g.end);
+    if (gEnd <= nowMin) return; // entirely in the past — irrelevant
+
+    const effectiveStart = Math.max(gStart, nowMin);
+    totalMinutes += gEnd - effectiveStart;
+
+    if (gStart <= nowMin && nowMin < gEnd) {
+      isFreeRightNow = true;
+    } else if (nextFreeStart === null && gStart > nowMin) {
+      nextFreeStart = g.start;
+    }
+  });
+
+  return { totalMinutes, isFreeRightNow, nextFreeStart };
+}
+
+/** "3h 20m", "45m", "2h" — shared by the Today screen and Free Time tab. */
+export function formatFreeDuration(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (h === 0) return `${m}m`;
+  if (m === 0) return `${h}h`;
+  return `${h}h ${m}m`;
 }

@@ -5,7 +5,7 @@ import { useFocusEffect } from "@react-navigation/native";
 import { getTodayKey, getWeekDates, formatShortDate, getWeekdayLabel, getWeekdayKey } from "../core/dateHelpers";
 import { loadArchivedPlan } from "../core/planLogic";
 import { loadWeeklySchedule, getBlocksForDay } from "../core/weeklySchedule";
-import { combineDayBusyBlocks, computeFreeGaps, totalFreeMinutes, BusyBlock, FreeGap } from "../core/freeTime";
+import { combineDayBusyBlocks, computeFreeGaps, totalFreeMinutes, formatFreeDuration, BusyBlock, FreeGap } from "../core/freeTime";
 import { COLORS } from "../core/constants";
 
 /* ------------------------------------------------------------------ *
@@ -29,14 +29,6 @@ interface DayFreeSummary {
   busy: BusyBlock[];
   gaps: FreeGap[];
   freeMinutes: number;
-}
-
-function formatDuration(minutes: number): string {
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  if (h === 0) return `${m}m`;
-  if (m === 0) return `${h}h`;
-  return `${h}h ${m}m`;
 }
 
 function timeStrToMin(t: string): number {
@@ -120,7 +112,7 @@ export default function FreeTimeScreen() {
                     {getWeekdayLabel(d.dateKey)} <Text style={styles.dayDate}>{formatShortDate(d.dateKey)}</Text>
                   </Text>
                   <View style={styles.dayHeaderRight}>
-                    <Text style={styles.freeText}>{formatDuration(d.freeMinutes)} free</Text>
+                    <Text style={styles.freeText}>{formatFreeDuration(d.freeMinutes)} free</Text>
                     <Text style={styles.chevron}>{isExpanded ? "▾" : "▸"}</Text>
                   </View>
                 </View>

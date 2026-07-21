@@ -35,6 +35,7 @@ export interface WeeklyScheduleBlock {
   start: string; // "07:00"
   end: string; // "08:00"
   label: string;
+  reminderMinutesBefore?: number | null; // e.g. 10 = notify 10 min before start; null/undefined = no reminder
 }
 
 export interface DailyPlan {
@@ -67,4 +68,13 @@ export interface QuizQuestion {
   id: string;
   topic: string;
   question: string;
+}
+
+/** A saved, reusable task — "Read for 30 min", "Gym", etc. — that can
+ *  be added to today's Morning Plan in one tap instead of retyping it
+ *  every day. Independent of any specific day's plan. */
+export interface TaskTemplate {
+  id: string;
+  text: string;
+  category: TaskCategory;
 }

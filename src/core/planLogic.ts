@@ -1,6 +1,6 @@
 import { DailyPlan, Task } from "./types";
 import { makeId, nowTimeString } from "./dateHelpers";
-import { getJSON, setJSON, getAllJSONWithPrefix } from "./storage";
+import { getJSON, setJSON, getManyJSON, getKeysWithPrefix } from "./storage";
 
 /* ------------------------------------------------------------------ *
  *  Plan logic — the rules are IDENTICAL to the web app:
@@ -30,6 +30,8 @@ import { getJSON, setJSON, getAllJSONWithPrefix } from "./storage";
 
 export const STORAGE_PREFIX = "daily-planner:plan:";
 export const ARCHIVE_PREFIX = "daily-planner:archive:";
+const ARCHIVE_INDEX_KEY = "daily-planner:archive-index";
+const ARCHIVE_INDEX_BUILT_KEY = "daily-planner:archive-index-built";
 
 export function emptyTask(): Task {
   return { id: makeId("task"), text: "", category: "other", progress: 0, createdAt: nowTimeString() };
@@ -85,11 +87,45 @@ export async function savePlan(plan: DailyPlan): Promise<void> {
 
 /* ---------------------------- Archive ----------------------------- */
 
+/** A small, sorted array of every date that has an archive entry —
+ *  e.g. ["2026-01-03", "2026-01-05", ...]. Kept in ONE key, updated
+ *  whenever archiveDay() runs, so the bulk readers below never have
+ *  to call AsyncStorage.getAllKeys() (which scans every key the app
+ *  has ever written — plans, migrated-flags, goals, streak, all of
+ *  it — and gets slower the longer you use the app). Reading this one
+ *  small array instead is effectively constant-time by comparison. */
+async function loadArchiveIndex(): Promise<string[]> {
+  const alreadyBuilt = await getJSON<boolean>(ARCHIVE_INDEX_BUILT_KEY);
+  if (!alreadyBuilt) {
+    // One-time migration: anyone who archived days before this index
+    // existed needs those dates backfilled, or their history would
+    // silently vanish from Week View / Monthly Review / the quiz —
+    // same class of bug as the missing-goalType crash. This full scan
+    // only ever runs once per install; every read after this uses the
+    // fast index path below.
+    const keys = await getKeysWithPrefix(ARCHIVE_PREFIX);
+    const dates = keys.map((k) => k.slice(ARCHIVE_PREFIX.length)).sort();
+    await setJSON(ARCHIVE_INDEX_KEY, dates);
+    await setJSON(ARCHIVE_INDEX_BUILT_KEY, true);
+    return dates;
+  }
+  const index = await getJSON<string[]>(ARCHIVE_INDEX_KEY);
+  return Array.isArray(index) ? index : [];
+}
+
+async function addToArchiveIndex(dateKey: string): Promise<void> {
+  const index = await loadArchiveIndex();
+  if (index.includes(dateKey)) return;
+  const next = [...index, dateKey].sort();
+  await setJSON(ARCHIVE_INDEX_KEY, next);
+}
+
 /** Snapshot into the archive. Skipped for empty plans so clearing (or
  *  never having typed anything) doesn't create a pointless entry. */
 export async function archiveDay(plan: DailyPlan): Promise<void> {
   if (!planHasContent(plan)) return;
   await setJSON(ARCHIVE_PREFIX + plan.date, plan);
+  await addToArchiveIndex(plan.date);
 }
 
 /** The normal "I edited today's plan" save path: writes the live plan
@@ -106,21 +142,28 @@ export async function loadArchivedPlan(dateKey: string): Promise<DailyPlan> {
 }
 
 /** Every archived plan whose date falls within "YYYY-MM". Used by
- *  Week View and Monthly Review — survives Clear Today. */
+ *  Week View, Free Time, and Monthly Review — survives Clear Today.
+ *  Reads the index first, then only fetches the specific keys that
+ *  actually fall in this month — no full-keyspace scan. */
 export async function loadArchivedPlansForMonth(monthPrefix: string): Promise<DailyPlan[]> {
-  const entries = await getAllJSONWithPrefix<Partial<DailyPlan>>(ARCHIVE_PREFIX);
-  const plans: DailyPlan[] = [];
-  for (const { key, value } of entries) {
-    const dateKey = key.slice(ARCHIVE_PREFIX.length);
-    if (!dateKey.startsWith(monthPrefix)) continue;
-    plans.push(normalizePlan(dateKey, value));
-  }
+  const index = await loadArchiveIndex();
+  const datesThisMonth = index.filter((d) => d.startsWith(monthPrefix));
+  if (datesThisMonth.length === 0) return [];
+
+  const keys = datesThisMonth.map((d) => ARCHIVE_PREFIX + d);
+  const entries = await getManyJSON<Partial<DailyPlan>>(keys);
+  const plans = entries.map(({ key, value }) => normalizePlan(key.slice(ARCHIVE_PREFIX.length), value));
   return plans.sort((a, b) => a.date.localeCompare(b.date));
 }
 
 /** Every archived plan, regardless of month — used for the quiz's
- *  study-topic list, so old topics stay searchable even after a clear. */
+ *  study-topic list, so old topics stay searchable even after a clear.
+ *  Same index-based approach as loadArchivedPlansForMonth(). */
 export async function loadAllArchivedPlans(): Promise<DailyPlan[]> {
-  const entries = await getAllJSONWithPrefix<Partial<DailyPlan>>(ARCHIVE_PREFIX);
+  const index = await loadArchiveIndex();
+  if (index.length === 0) return [];
+
+  const keys = index.map((d) => ARCHIVE_PREFIX + d);
+  const entries = await getManyJSON<Partial<DailyPlan>>(keys);
   return entries.map(({ key, value }) => normalizePlan(key.slice(ARCHIVE_PREFIX.length), value));
 }

@@ -1,17 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useFocusEffect } from "@react-navigation/native";
 
-import { DailyPlan, StreakData, Task } from "../core/types";
-import { getTodayKey, formatFriendlyDate, getQuoteOfTheDay } from "../core/dateHelpers";
+import { DailyPlan, StreakData, Task, TaskCategory, TaskTemplate, WeeklyScheduleBlock } from "../core/types";
+import { getTodayKey, formatFriendlyDate, getQuoteOfTheDay, getWeekdayKey, makeId, nowTimeString } from "../core/dateHelpers";
 import { emptyPlan, emptyTask, loadPlan, planHasContent, saveAndArchive, savePlan, taskHasContent } from "../core/planLogic";
 import { bumpStreak, loadStreak } from "../core/streak";
 import { migrateBacklogIfNeeded } from "../core/backlog";
+import { loadWeeklySchedule, getBlocksForDay } from "../core/weeklySchedule";
+import { combineDayBusyBlocks, getRemainingFreeSummary, formatFreeDuration } from "../core/freeTime";
+import { loadTaskTemplates, saveTaskTemplates } from "../core/taskTemplates";
 import { COLORS } from "../core/constants";
 import { Card } from "../components/Card";
 import { TaskRow } from "../components/TaskRow";
 import { MiddayTaskRow } from "../components/MiddayTaskRow";
 import { StatusGroupList } from "../components/StatusGroupList";
+import { UndoToast } from "../components/UndoToast";
+import { TaskTemplatesModal } from "../components/TaskTemplatesModal";
 
 /* ------------------------------------------------------------------ *
  *  STEP 3 — Midday Check + Evening Review added, reusing the SAME
@@ -38,6 +43,7 @@ import { StatusGroupList } from "../components/StatusGroupList";
 
 export default function TodayScreen() {
   const todayKey = useMemo(() => getTodayKey(), []);
+  const todayWeekday = useMemo(() => getWeekdayKey(todayKey), [todayKey]);
   const friendlyDate = useMemo(() => formatFriendlyDate(todayKey), [todayKey]);
   const quote = useMemo(() => getQuoteOfTheDay(), []);
 
@@ -46,6 +52,10 @@ export default function TodayScreen() {
   const [carriedCount, setCarriedCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [savedPulse, setSavedPulse] = useState(false);
+  const [pendingUndo, setPendingUndo] = useState<{ message: string; restore: () => void } | null>(null);
+  const [weeklyBlocks, setWeeklyBlocks] = useState<WeeklyScheduleBlock[]>([]);
+  const [templates, setTemplates] = useState<TaskTemplate[]>([]);
+  const [templatesModalOpen, setTemplatesModalOpen] = useState(false);
   const hasLoadedRef = useRef(false);
 
   useFocusEffect(
@@ -66,6 +76,14 @@ export default function TodayScreen() {
         if (cancelled) return;
         setStreak(streakData);
 
+        const loadedWeekly = await loadWeeklySchedule();
+        if (cancelled) return;
+        setWeeklyBlocks(loadedWeekly);
+
+        const loadedTemplates = await loadTaskTemplates();
+        if (cancelled) return;
+        setTemplates(loadedTemplates);
+
         if (!hasLoadedRef.current) {
           hasLoadedRef.current = true;
           setLoading(false);
@@ -76,6 +94,16 @@ export default function TodayScreen() {
       };
     }, [todayKey])
   );
+
+  // Free time remaining today, from right now — reused from the Free
+  // Time tab's logic. Recomputes whenever the plan or weekly schedule
+  // changes; doesn't tick on its own, so it's as fresh as the last
+  // render, not updating minute-by-minute while the screen sits idle.
+  const freeSummary = useMemo(() => {
+    const permanentToday = getBlocksForDay(weeklyBlocks, todayWeekday);
+    const busy = combineDayBusyBlocks(permanentToday, plan.schedule);
+    return getRemainingFreeSummary(busy);
+  }, [weeklyBlocks, todayWeekday, plan.schedule]);
 
   // Autosave shortly after any edit. Uses saveAndArchive so Monthly
   // Review / Week View / the quiz topic list all see this progress —
@@ -95,8 +123,49 @@ export default function TodayScreen() {
   }, [plan, loading, todayKey]);
 
   const updateTask = (id: string, next: Task) => setPlan((prev) => ({ ...prev, tasks: prev.tasks.map((t) => (t.id === id ? next : t)) }));
-  const removeTask = (id: string) => setPlan((prev) => ({ ...prev, tasks: prev.tasks.filter((t) => t.id !== id) }));
   const addTask = () => setPlan((prev) => ({ ...prev, tasks: [...prev.tasks, emptyTask()] }));
+
+  const handleAddTemplatesToToday = (chosen: TaskTemplate[]) => {
+    const newTasks: Task[] = chosen.map((t) => ({
+      id: makeId("task"),
+      text: t.text,
+      category: t.category,
+      progress: 0,
+      createdAt: nowTimeString(),
+    }));
+    setPlan((prev) => ({ ...prev, tasks: [...prev.tasks, ...newTasks] }));
+  };
+
+  const handleCreateTemplate = (text: string, category: TaskCategory) => {
+    const next = [...templates, { id: makeId("template"), text, category }];
+    setTemplates(next);
+    saveTaskTemplates(next);
+  };
+
+  const handleRemoveTemplate = (id: string) => {
+    const next = templates.filter((t) => t.id !== id);
+    setTemplates(next);
+    saveTaskTemplates(next);
+  };
+
+  const removeTask = (id: string) => {
+    const index = plan.tasks.findIndex((t) => t.id === id);
+    if (index === -1) return;
+    const removed = plan.tasks[index];
+
+    setPlan((prev) => ({ ...prev, tasks: prev.tasks.filter((t) => t.id !== id) }));
+
+    setPendingUndo({
+      message: `"${removed.text || "Untitled task"}" removed`,
+      restore: () => {
+        setPlan((prev) => {
+          const restoredTasks = [...prev.tasks];
+          restoredTasks.splice(Math.min(index, restoredTasks.length), 0, removed);
+          return { ...prev, tasks: restoredTasks };
+        });
+      },
+    });
+  };
 
   const handleSaveNow = async () => {
     await saveAndArchive(plan);
@@ -107,25 +176,23 @@ export default function TodayScreen() {
   };
 
   const handleClearToday = () => {
-    Alert.alert(
-      "Clear today?",
-      "This resets today's working view — your task list, learn/improve, and reflection start blank again. Anything already saved still counts in Monthly Review, Week View, and the quiz topic list.",
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Clear",
-          style: "destructive",
-          onPress: async () => {
-            const cleared = emptyPlan(todayKey);
-            // Plain savePlan on purpose — NOT saveAndArchive. This resets
-            // the live/editable plan without touching the archive, so
-            // whatever was already saved today stays in your history.
-            await savePlan(cleared);
-            setPlan(cleared);
-          },
-        },
-      ]
-    );
+    const snapshot = plan;
+    const cleared = emptyPlan(todayKey);
+
+    // Plain savePlan on purpose — NOT saveAndArchive. This resets the
+    // live/editable plan without touching the archive, so whatever was
+    // already saved today stays in Monthly Review / Week View / the
+    // quiz topic list even after this clear.
+    savePlan(cleared);
+    setPlan(cleared);
+
+    setPendingUndo({
+      message: "Today's plan cleared",
+      restore: () => {
+        savePlan(snapshot);
+        setPlan(snapshot);
+      },
+    });
   };
 
   if (loading) {
@@ -139,121 +206,157 @@ export default function TodayScreen() {
   const filledTasks = plan.tasks.filter(taskHasContent);
 
   return (
-    <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        {/* Header */}
-        <View style={styles.header}>
-          <Text style={styles.eyebrow}>Today: {friendlyDate}</Text>
-          <Text style={styles.title}>One-Page Daily Planner</Text>
+    <View style={styles.screenContainer}>
+      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+          {/* Header */}
+          <View style={styles.header}>
+            <Text style={styles.eyebrow}>Today: {friendlyDate}</Text>
+            <Text style={styles.title}>One-Page Daily Planner</Text>
 
-          <View style={styles.badgeRow}>
-            {streak.count > 0 && (
-              <View style={styles.streakBadge}>
-                <Text style={styles.streakText}>
-                  🔥 {streak.count} day{streak.count === 1 ? "" : "s"} in a row
+            <View style={styles.badgeRow}>
+              {streak.count > 0 && (
+                <View style={styles.streakBadge}>
+                  <Text style={styles.streakText}>
+                    🔥 {streak.count} day{streak.count === 1 ? "" : "s"} in a row
+                  </Text>
+                </View>
+              )}
+              {savedPulse && (
+                <View style={styles.savedBadge}>
+                  <Text style={styles.savedText}>✓ Saved</Text>
+                </View>
+              )}
+            </View>
+
+            {carriedCount > 0 && (
+              <View style={styles.carriedBanner}>
+                <Text style={styles.carriedBannerText}>
+                  ⏪ {carriedCount} unfinished task{carriedCount === 1 ? "" : "s"} carried over from yesterday
                 </Text>
               </View>
             )}
-            {savedPulse && (
-              <View style={styles.savedBadge}>
-                <Text style={styles.savedText}>✓ Saved</Text>
+
+            <Text style={styles.quote}>"{quote}"</Text>
+
+            <View style={styles.freeTimeLineWrap}>
+              {freeSummary.totalMinutes > 0 ? (
+                <Text style={styles.freeTimeLine}>
+                  🟩 {formatFreeDuration(freeSummary.totalMinutes)} free{" "}
+                  {freeSummary.isFreeRightNow ? "right now" : `after ${freeSummary.nextFreeStart}`}
+                </Text>
+              ) : (
+                <Text style={styles.freeTimeLineBusy}>🟧 No free time left today</Text>
+              )}
+            </View>
+          </View>
+
+          {/* Morning */}
+          <Card icon="☀️" title="07:00 – Morning Plan" subtitle="Add today's tasks — this is the only place new tasks go in.">
+            <TextInput
+              value={plan.learn}
+              onChangeText={(learn) => setPlan((prev) => ({ ...prev, learn }))}
+              placeholder="One thing to learn today"
+              placeholderTextColor={COLORS.faint}
+              style={styles.textField}
+            />
+            <TextInput
+              value={plan.improve}
+              onChangeText={(improve) => setPlan((prev) => ({ ...prev, improve }))}
+              placeholder="One thing to improve today"
+              placeholderTextColor={COLORS.faint}
+              style={styles.textField}
+            />
+
+            <View style={styles.taskList}>
+              {plan.tasks.length === 0 && <Text style={styles.emptyText}>No tasks yet — add your first one below.</Text>}
+              {plan.tasks.map((t) => (
+                <TaskRow key={t.id} task={t} onChange={(next) => updateTask(t.id, next)} onRemove={() => removeTask(t.id)} />
+              ))}
+            </View>
+
+            <Pressable style={styles.addButton} onPress={addTask}>
+              <Text style={styles.addButtonText}>+ Add task</Text>
+            </Pressable>
+            <Pressable style={styles.templatesButton} onPress={() => setTemplatesModalOpen(true)}>
+              <Text style={styles.templatesButtonText}>📋 Use a template</Text>
+            </Pressable>
+          </Card>
+
+          {/* Midday */}
+          <Card icon="🌤️" title="12:00 – Midday Check" subtitle="Slide to update progress. No new tasks here.">
+            <View style={styles.taskList}>
+              {filledTasks.length === 0 && <Text style={styles.emptyText}>Nothing planned yet — add tasks in Morning Plan first.</Text>}
+              {filledTasks.map((t) => (
+                <MiddayTaskRow key={t.id} task={t} onChange={(next) => updateTask(t.id, next)} />
+              ))}
+            </View>
+          </Card>
+
+          {/* Evening */}
+          <Card icon="🌙" title="20:00 – Evening Review" subtitle="A read-only look back at today.">
+            {filledTasks.length === 0 ? (
+              <Text style={styles.emptyText}>No tasks were logged today.</Text>
+            ) : (
+              <View style={styles.eveningGroups}>
+                <StatusGroupList tasks={filledTasks} />
               </View>
             )}
+
+            <TextInput
+              value={plan.wentWell}
+              onChangeText={(wentWell) => setPlan((prev) => ({ ...prev, wentWell }))}
+              placeholder="What went well today?"
+              placeholderTextColor={COLORS.faint}
+              multiline
+              style={[styles.textField, styles.textArea]}
+            />
+            <TextInput
+              value={plan.couldBeBetter}
+              onChangeText={(couldBeBetter) => setPlan((prev) => ({ ...prev, couldBeBetter }))}
+              placeholder="What could be better?"
+              placeholderTextColor={COLORS.faint}
+              multiline
+              style={[styles.textField, styles.textArea]}
+            />
+          </Card>
+
+          {/* Save / Clear */}
+          <View style={styles.actionsRow}>
+            <Pressable style={styles.saveButton} onPress={handleSaveNow}>
+              <Text style={styles.saveButtonText}>Save</Text>
+            </Pressable>
+            <Pressable style={styles.clearButton} onPress={handleClearToday}>
+              <Text style={styles.clearButtonText}>Clear today</Text>
+            </Pressable>
           </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
 
-          {carriedCount > 0 && (
-            <View style={styles.carriedBanner}>
-              <Text style={styles.carriedBannerText}>
-                ⏪ {carriedCount} unfinished task{carriedCount === 1 ? "" : "s"} carried over from yesterday
-              </Text>
-            </View>
-          )}
+      <UndoToast
+        visible={!!pendingUndo}
+        message={pendingUndo?.message ?? ""}
+        onUndo={() => {
+          pendingUndo?.restore();
+          setPendingUndo(null);
+        }}
+        onDismiss={() => setPendingUndo(null)}
+      />
 
-          <Text style={styles.quote}>"{quote}"</Text>
-        </View>
-
-        {/* Morning */}
-        <Card icon="☀️" title="07:00 – Morning Plan" subtitle="Add today's tasks — this is the only place new tasks go in.">
-          <TextInput
-            value={plan.learn}
-            onChangeText={(learn) => setPlan((prev) => ({ ...prev, learn }))}
-            placeholder="One thing to learn today"
-            placeholderTextColor={COLORS.faint}
-            style={styles.textField}
-          />
-          <TextInput
-            value={plan.improve}
-            onChangeText={(improve) => setPlan((prev) => ({ ...prev, improve }))}
-            placeholder="One thing to improve today"
-            placeholderTextColor={COLORS.faint}
-            style={styles.textField}
-          />
-
-          <View style={styles.taskList}>
-            {plan.tasks.length === 0 && <Text style={styles.emptyText}>No tasks yet — add your first one below.</Text>}
-            {plan.tasks.map((t) => (
-              <TaskRow key={t.id} task={t} onChange={(next) => updateTask(t.id, next)} onRemove={() => removeTask(t.id)} />
-            ))}
-          </View>
-
-          <Pressable style={styles.addButton} onPress={addTask}>
-            <Text style={styles.addButtonText}>+ Add task</Text>
-          </Pressable>
-        </Card>
-
-        {/* Midday */}
-        <Card icon="🌤️" title="12:00 – Midday Check" subtitle="Slide to update progress. No new tasks here.">
-          <View style={styles.taskList}>
-            {filledTasks.length === 0 && <Text style={styles.emptyText}>Nothing planned yet — add tasks in Morning Plan first.</Text>}
-            {filledTasks.map((t) => (
-              <MiddayTaskRow key={t.id} task={t} onChange={(next) => updateTask(t.id, next)} />
-            ))}
-          </View>
-        </Card>
-
-        {/* Evening */}
-        <Card icon="🌙" title="20:00 – Evening Review" subtitle="A read-only look back at today.">
-          {filledTasks.length === 0 ? (
-            <Text style={styles.emptyText}>No tasks were logged today.</Text>
-          ) : (
-            <View style={styles.eveningGroups}>
-              <StatusGroupList tasks={filledTasks} />
-            </View>
-          )}
-
-          <TextInput
-            value={plan.wentWell}
-            onChangeText={(wentWell) => setPlan((prev) => ({ ...prev, wentWell }))}
-            placeholder="What went well today?"
-            placeholderTextColor={COLORS.faint}
-            multiline
-            style={[styles.textField, styles.textArea]}
-          />
-          <TextInput
-            value={plan.couldBeBetter}
-            onChangeText={(couldBeBetter) => setPlan((prev) => ({ ...prev, couldBeBetter }))}
-            placeholder="What could be better?"
-            placeholderTextColor={COLORS.faint}
-            multiline
-            style={[styles.textField, styles.textArea]}
-          />
-        </Card>
-
-        {/* Save / Clear */}
-        <View style={styles.actionsRow}>
-          <Pressable style={styles.saveButton} onPress={handleSaveNow}>
-            <Text style={styles.saveButtonText}>Save</Text>
-          </Pressable>
-          <Pressable style={styles.clearButton} onPress={handleClearToday}>
-            <Text style={styles.clearButtonText}>Clear today</Text>
-          </Pressable>
-        </View>
-      </ScrollView>
-    </KeyboardAvoidingView>
+      <TaskTemplatesModal
+        visible={templatesModalOpen}
+        templates={templates}
+        onClose={() => setTemplatesModalOpen(false)}
+        onAddSelected={handleAddTemplatesToToday}
+        onCreateTemplate={handleCreateTemplate}
+        onRemoveTemplate={handleRemoveTemplate}
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  screenContainer: { flex: 1 },
   flex: { flex: 1 },
   center: { flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: COLORS.bg },
   muted: { color: COLORS.muted },
@@ -333,6 +436,21 @@ const styles = StyleSheet.create({
     color: COLORS.muted,
     textAlign: "center",
   },
+  freeTimeLineWrap: {
+    marginTop: 8,
+  },
+  freeTimeLine: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#3f7a56",
+    textAlign: "center",
+  },
+  freeTimeLineBusy: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: COLORS.accent,
+    textAlign: "center",
+  },
   textField: {
     borderWidth: 1,
     borderColor: COLORS.border,
@@ -368,6 +486,20 @@ const styles = StyleSheet.create({
   },
   addButtonText: {
     color: COLORS.accent,
+    fontSize: 14,
+    fontWeight: "600",
+  },
+  templatesButton: {
+    marginTop: 8,
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: "center",
+    backgroundColor: COLORS.aiBg,
+    borderWidth: 1,
+    borderColor: COLORS.aiBorder,
+  },
+  templatesButtonText: {
+    color: COLORS.ai,
     fontSize: 14,
     fontWeight: "600",
   },

@@ -12,7 +12,17 @@ interface Props {
   onCopy: () => void;
 }
 
+const REMINDER_OPTIONS: { label: string; minutes: number | null }[] = [
+  { label: "Off", minutes: null },
+  { label: "5m", minutes: 5 },
+  { label: "10m", minutes: 10 },
+  { label: "15m", minutes: 15 },
+  { label: "30m", minutes: 30 },
+];
+
 export function WeeklyBlockRow({ block, onChange, onRemove, onCopy }: Props) {
+  const currentReminder = block.reminderMinutesBefore ?? null;
+
   return (
     <View style={styles.row}>
       <View style={styles.timeLine}>
@@ -30,6 +40,23 @@ export function WeeklyBlockRow({ block, onChange, onRemove, onCopy }: Props) {
         placeholderTextColor={COLORS.faint}
         style={styles.labelInput}
       />
+
+      <View style={styles.reminderRow}>
+        <Text style={styles.reminderLabel}>🔔</Text>
+        {REMINDER_OPTIONS.map((opt) => {
+          const active = currentReminder === opt.minutes;
+          return (
+            <Pressable
+              key={opt.label}
+              onPress={() => onChange({ ...block, reminderMinutesBefore: opt.minutes })}
+              style={[styles.reminderPill, active && styles.reminderPillActive]}
+            >
+              <Text style={[styles.reminderPillText, active && styles.reminderPillTextActive]}>{opt.label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
       <Pressable onPress={onCopy} style={styles.copyBtn}>
         <Text style={styles.copyBtnText}>Copy</Text>
       </Pressable>
@@ -70,6 +97,37 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: COLORS.text,
     paddingVertical: 2,
+    marginBottom: 8,
+  },
+  reminderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  reminderLabel: {
+    fontSize: 12,
+    marginRight: 2,
+  },
+  reminderPill: {
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  reminderPillActive: {
+    backgroundColor: COLORS.accentBg,
+    borderColor: COLORS.accentBorder,
+  },
+  reminderPillText: {
+    fontSize: 11,
+    color: COLORS.muted,
+    fontWeight: "500",
+  },
+  reminderPillTextActive: {
+    color: COLORS.accent,
+    fontWeight: "700",
   },
   copyBtn: {
     marginTop: 8,

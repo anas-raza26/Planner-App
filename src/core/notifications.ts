@@ -1,7 +1,7 @@
 import * as Notifications from "expo-notifications";
 
-import { Goal } from "./types";
-import { daysBetween, getTodayKey } from "./dateHelpers";
+import { Goal, Weekday, WeeklyScheduleBlock } from "./types";
+import { daysBetween, getTodayKey, timeToMinutes, minutesToTime } from "./dateHelpers";
 import { getJSON, setJSON } from "./storage";
 
 /* ------------------------------------------------------------------ *
@@ -53,11 +53,25 @@ export async function saveReminderTime(time: string): Promise<void> {
   await setJSON(REMINDER_TIME_KEY, time);
 }
 
+// In-memory cache for the session — permission status essentially
+// never changes between one goal edit and the next, but
+// requestNotificationPermission() used to get called on every single
+// goal add/toggle/remove/reminder-time change (see GoalsScreen.tsx),
+// each one hitting the native permissions bridge for no reason. Now
+// it's checked once per app session; null means "not checked yet."
+let cachedPermissionGranted: boolean | null = null;
+
 export async function requestNotificationPermission(): Promise<boolean> {
+  if (cachedPermissionGranted !== null) return cachedPermissionGranted;
+
   const current = await Notifications.getPermissionsAsync();
-  if (current.status === "granted") return true;
+  if (current.status === "granted") {
+    cachedPermissionGranted = true;
+    return true;
+  }
   const requested = await Notifications.requestPermissionsAsync();
-  return requested.status === "granted";
+  cachedPermissionGranted = requested.status === "granted";
+  return cachedPermissionGranted;
 }
 
 /** Goals due within the next 3 days (inclusive of today, and including
@@ -92,5 +106,67 @@ export async function rescheduleGoalReminder(time: string, goals: Goal[]): Promi
       hour,
       minute,
     },
+  });
+}
+
+/* ------------------------- Schedule block reminders --------------------- *
+ * "Notify me 10 minutes before this class" — one recurring WEEKLY
+ * notification per permanent schedule block that has a reminder set.
+ * Each block gets its own stable identifier (schedule-reminder-<id>),
+ * so blocks can be added/edited/removed independently without
+ * disturbing each other's reminders or the goal reminder above.
+ * ------------------------------------------------------------------ */
+
+// expo-notifications' WEEKLY trigger uses 1–7 for weekday, with
+// 1 = Sunday (NOT 1 = Monday) — different from this app's own
+// Weekday strings, so this maps between the two explicitly.
+const WEEKDAY_TO_EXPO_NUMBER: Record<Weekday, number> = {
+  sunday: 1,
+  monday: 2,
+  tuesday: 3,
+  wednesday: 4,
+  thursday: 5,
+  friday: 6,
+  saturday: 7,
+};
+
+function blockReminderId(blockId: string): string {
+  return `schedule-reminder-${blockId}`;
+}
+
+/** Cancels any existing reminder for this block, then — if it has
+ *  reminderMinutesBefore set — schedules a fresh recurring weekly one.
+ *  Call this any time a block is added, edited, or removed; it's safe
+ *  to call even when there's nothing to schedule (reminder "off"). */
+export async function syncBlockReminder(block: WeeklyScheduleBlock): Promise<void> {
+  const id = blockReminderId(block.id);
+  await Notifications.cancelScheduledNotificationAsync(id).catch(() => {
+    // fine if there was nothing scheduled yet
+  });
+
+  if (!block.reminderMinutesBefore) return; // reminder is off
+
+  const reminderMinutes = timeToMinutes(block.start) - block.reminderMinutesBefore;
+  const reminderTime = minutesToTime(reminderMinutes); // wraps correctly even if it crosses midnight
+  const [hour, minute] = reminderTime.split(":").map(Number);
+
+  await Notifications.scheduleNotificationAsync({
+    identifier: id,
+    content: {
+      title: block.label || "Upcoming commitment",
+      body: `Starts in ${block.reminderMinutesBefore} minutes (${block.start})`,
+    },
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
+      weekday: WEEKDAY_TO_EXPO_NUMBER[block.day],
+      hour,
+      minute,
+    },
+  });
+}
+
+export async function cancelBlockReminder(blockId: string): Promise<void> {
+  await Notifications.cancelScheduledNotificationAsync(blockReminderId(blockId)).catch(() => {
+    // fine if there was nothing scheduled
   });
 }
